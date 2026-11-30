@@ -106,9 +106,21 @@ function formatCreated(date) {
     return date.getDate() + " " + monthNames[date.getMonth()] + " " + date.getFullYear();
 }
 
+let demoMode = false;
+
+document.getElementById("demo-login").addEventListener("click", () => {
+    authMode = "login";
+    authTabs.forEach((t) => t.classList.toggle("active", t.dataset.mode === "login"));
+    authSubmit.textContent = "Войти";
+    authUsername.value = "demo";
+    authPassword.value = "demo";
+    authSubmit.click();
+});
+
 function startChat(myNickname) {
     authScreen.classList.remove("visible");
     chatScreen.style.display = "flex";
+    document.getElementById("demo-chip").classList.toggle("visible", demoMode);
 
     const logoutTo = (path) => async () => {
         try {
@@ -485,7 +497,8 @@ function startChat(myNickname) {
         input.value = drafts.get(room) || "";
         updateSendButton();
 
-        socket = new WebSocket("ws://" + location.host + "/ws?room=" + encodeURIComponent(room));
+        const wsProtocol = location.protocol === "https:" ? "wss://" : "ws://";
+        socket = new WebSocket(wsProtocol + location.host + "/ws?room=" + encodeURIComponent(room));
         socket.onopen = () => refreshRooms(); // не ждать следующего тика опроса — обновить count сразу
         socket.onmessage = (event) => {
             const data = JSON.parse(event.data);
@@ -946,6 +959,15 @@ function startChat(myNickname) {
 // Пока идёт проверка, оба экрана скрыты (см. #auth-screen в CSS) —
 // чтобы не мелькал экран входа перед тем, как окажется, что мы уже залогинены.
 (async () => {
+    try {
+        const config = await fetch("/config");
+        if (config.ok) {
+            demoMode = (await config.json()).demo === true;
+        }
+    } catch (err) {
+        demoMode = false;
+    }
+    document.getElementById("demo-banner").classList.toggle("visible", demoMode);
     try {
         const response = await fetch("/me", { credentials: "same-origin" });
         if (response.ok) {

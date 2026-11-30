@@ -873,3 +873,48 @@ input {
 .popup-action.danger {
     color: #e53935;
 }
+
+#demo-banner {
+    display: none;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: #fff8e1;
+    color: #6b5300;
+    font-size: 14px;
+    text-align: center;
+}
+
+#demo-banner.visible {
+    display: flex;
+}
+
+#demo-login {
+    border: none;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #ffc107;
+    color: #3d2f00;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+#demo-login:hover {
+    background: #ffb300;
+}
+
+#demo-chip {
+    display: none;
+    flex-shrink: 0;
+    padding: 4px 10px;
+    border-radius: 12px;
+    background: #fff8e1;
+    color: #6b5300;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+#demo-chip.visible {
+    display: block;
+}

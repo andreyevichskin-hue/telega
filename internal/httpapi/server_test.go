@@ -33,7 +33,7 @@ func TestRegisterHandlers(t *testing.T) {
 	store := storage.New(testDB)
 	authService := auth.NewService(store)
 	rooms := chat.NewRegistry(store)
-	server := NewServer(store, authService, rooms)
+	server := NewServer(store, authService, rooms, Config{})
 	h := server.Routes()
 
 	req := httptest.NewRequest(http.MethodGet, "/me", nil)
@@ -80,7 +80,7 @@ func TestHealth(t *testing.T) {
 		t.Fatalf("failed to run migrations: %v", err)
 	}
 	store := storage.New(testDB)
-	h := NewServer(store, auth.NewService(store), chat.NewRegistry(store)).Routes()
+	h := NewServer(store, auth.NewService(store), chat.NewRegistry(store), Config{}).Routes()
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
