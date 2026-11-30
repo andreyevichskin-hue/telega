@@ -23,7 +23,7 @@ import (
 func main() {
 	err := os.MkdirAll("data", 0o755)
 	must(err)
-	db, err := sql.Open("sqlite", "file:data/telega.db?_foreign_keys=on")
+	db, err := sql.Open("sqlite", "file:data/telega.db?_foreign_keys=on&_pragma=busy_timeout(5000)")
 	must(err)
 	err = db.Ping()
 	must(err)
