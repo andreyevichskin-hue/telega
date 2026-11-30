@@ -29,13 +29,14 @@
                 <input id="room-search" type="text" placeholder="Поиск">
                 <div id="menu">
                     <div id="menu-user"></div>
-                    <div class="menu-item" id="menu-create">Новая комната</div>
+                    <div class="menu-item" id="menu-create">Новая группа</div>
                     <div class="menu-item" id="logout">Выйти</div>
                     <div class="menu-item danger" id="logout-all">Выйти везде</div>
                 </div>
             </div>
             <div id="room-create">
-                <input id="room-create-input" type="text" placeholder="Название комнаты">
+                <input id="room-create-input" type="text" placeholder="Название группы">
+                <div id="room-create-error"></div>
             </div>
             <div id="room-list"></div>
         </div>
@@ -76,6 +77,14 @@
             <div id="room-popup-created"></div>
             <div id="room-popup-members-title"></div>
             <div id="room-popup-members"></div>
+            <div id="room-popup-add">
+                <input id="room-popup-add-input" type="text" placeholder="Ник пользователя">
+                <div id="room-popup-add-results"></div>
+            </div>
+            <div id="room-popup-actions">
+                <button id="room-popup-add-button" class="popup-action">Добавить участника</button>
+                <button id="room-popup-leave" class="popup-action danger">Выйти из группы</button>
+            </div>
         </div>
     </div>
 

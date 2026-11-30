@@ -1,11 +1,14 @@
 package httpapi
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"telega/internal/auth"
 	"telega/internal/storage"
@@ -33,13 +36,13 @@ func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) { // 1 зап
 		return
 	}
 	roomName := r.URL.Query().Get("room")
-	exists, err := s.store.RoomExists(roomName)
+	member, err := s.store.IsMember(roomName, userID)
 	if err != nil {
 		log.Printf("error %v", err)
 		http.Error(w, "unexpected error", 500)
 		return
 	}
-	if !exists {
+	if !member {
 		http.Error(w, "room not found", http.StatusNotFound)
 		return
 	}
@@ -93,27 +96,36 @@ func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) { // 1 зап
 }
 
 type roomInfo struct {
-	Members     []string         `json:"members"`
-	LastMessage *storage.Message `json:"last_message"`
-	CreatedAt   time.Time        `json:"created_at"`
-	Unread      int              `json:"unread"`
+	Kind         string           `json:"kind"`
+	Peer         string           `json:"peer,omitempty"`
+	Participants []string         `json:"participants"`
+	Members      []string         `json:"members"`
+	LastMessage  *storage.Message `json:"last_message"`
+	CreatedAt    time.Time        `json:"created_at"`
+	Unread       int              `json:"unread"`
 }
 
 func (s *Server) roomsHandler(w http.ResponseWriter, r *http.Request) {
-	rooms, err := s.store.Rooms()
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	rooms, err := s.store.MemberRooms(userID)
 	if err != nil {
 		log.Printf("error %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	participants, err := s.store.RoomParticipants(userID)
+	if err != nil {
+		log.Printf("rooms: %v", err)
 		http.Error(w, "unexpected error", 500)
 		return
 	}
 	last, err := s.store.LastMessages()
 	if err != nil {
 		log.Printf("error %v", err)
-		http.Error(w, "unexpected error", 500)
-		return
-	}
-	userID, ok := userIDFrom(r.Context())
-	if !ok {
 		http.Error(w, "unexpected error", 500)
 		return
 	}
@@ -139,6 +151,18 @@ func (s *Server) roomsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		rI.CreatedAt = room.CreatedAt
 		rI.Unread = unread[room.Name]
+		rI.Kind = room.Kind
+		rI.Participants = participants[room.Name]
+		if rI.Participants == nil {
+			rI.Participants = []string{}
+		}
+		if room.Kind == storage.RoomDirect {
+			for _, p := range rI.Participants {
+				if p != nickname {
+					rI.Peer = p
+				}
+			}
+		}
 		name := room.Name
 		hub, ok := s.rooms.GetRoom(name)
 		if !ok {
@@ -163,21 +187,186 @@ type roomRequest struct {
 	Name string `json:"name"`
 }
 
+const maxRoomName = 64
+
 func (s *Server) createRoomHandler(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return
+	}
 	var req roomRequest
-	err := json.NewDecoder(r.Body).Decode(&req)
-	if err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "wrong JSON format", http.StatusBadRequest)
-		log.Printf("error %v", err)
 		return
 	}
-	if err = s.store.CreateRoom(req.Name); err != nil {
-		http.Error(w, "failed to create room", http.StatusInternalServerError)
-		log.Printf("error %v", err)
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > maxRoomName || strings.HasPrefix(name, "dm:") {
+		http.Error(w, "invalid room name", http.StatusBadRequest)
 		return
 	}
-	w.WriteHeader(http.StatusCreated)
-	w.Write([]byte("room created"))
+	err := s.store.CreateGroup(name, userID)
+	if errors.Is(err, storage.ErrRoomExists) {
+		http.Error(w, "room name is taken", http.StatusConflict)
+		return
+	}
+	if err != nil {
+		log.Printf("create room: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{"name": name})
+}
+
+type usernameRequest struct {
+	Username string `json:"username"`
+}
+
+func (s *Server) memberRoom(w http.ResponseWriter, r *http.Request) (userID int64, room string, ok bool) {
+	userID, ok = userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return 0, "", false
+	}
+	room = r.PathValue("name")
+	member, err := s.store.IsMember(room, userID)
+	if err != nil {
+		log.Printf("member check: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return 0, "", false
+	}
+	if !member {
+		http.Error(w, "room not found", http.StatusNotFound)
+		return 0, "", false
+	}
+	return userID, room, true
+}
+
+func (s *Server) addMemberHandler(w http.ResponseWriter, r *http.Request) {
+	_, room, ok := s.memberRoom(w, r)
+	if !ok {
+		return
+	}
+	kind, err := s.store.RoomKind(room)
+	if err != nil {
+		log.Printf("add member: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	if kind != storage.RoomGroup {
+		http.Error(w, "can't add members to a direct chat", http.StatusBadRequest)
+		return
+	}
+	var req usernameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "wrong JSON format", http.StatusBadRequest)
+		return
+	}
+	newID, _, err := s.store.UserByName(req.Username)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		log.Printf("add member: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	if err := s.store.AddMember(room, newID); err != nil {
+		log.Printf("add member: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) leaveRoomHandler(w http.ResponseWriter, r *http.Request) {
+	userID, room, ok := s.memberRoom(w, r)
+	if !ok {
+		return
+	}
+	kind, err := s.store.RoomKind(room)
+	if err != nil {
+		log.Printf("leave room: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	if kind != storage.RoomGroup {
+		http.Error(w, "can't leave a direct chat", http.StatusBadRequest)
+		return
+	}
+	if err := s.store.RemoveMember(room, userID); err != nil {
+		log.Printf("leave room: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) directHandler(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	var req usernameRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "wrong JSON format", http.StatusBadRequest)
+		return
+	}
+	peerID, _, err := s.store.UserByName(req.Username)
+	if errors.Is(err, sql.ErrNoRows) {
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		log.Printf("direct: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	if peerID == userID {
+		http.Error(w, "can't start a chat with yourself", http.StatusBadRequest)
+		return
+	}
+	room, err := s.store.OpenDirect(userID, peerID)
+	if err != nil {
+		log.Printf("direct: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"name": room})
+}
+
+const userSearchLimit = 20
+
+func (s *Server) usersHandler(w http.ResponseWriter, r *http.Request) {
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	names := []string{}
+	if q != "" {
+		found, err := s.store.SearchUsers(q, userID, userSearchLimit)
+		if err != nil {
+			log.Printf("users: %v", err)
+			http.Error(w, "unexpected error", 500)
+			return
+		}
+		if found != nil {
+			names = found
+		}
+	}
+	writeJSON(w, http.StatusOK, names)
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write json: %v", err)
+	}
 }
 
 func (s *Server) registerHandler(w http.ResponseWriter, r *http.Request) {
