@@ -106,13 +106,6 @@ function formatCreated(date) {
     return date.getDate() + " " + monthNames[date.getMonth()] + " " + date.getFullYear();
 }
 
-function membersText(count) {
-    if (count === 0) {
-        return "никого в сети";
-    }
-    return count + " в сети";
-}
-
 function startChat(myNickname) {
     authScreen.classList.remove("visible");
     chatScreen.style.display = "flex";
@@ -196,6 +189,23 @@ function startChat(myNickname) {
     let drafts = new Map(); // недописанный текст в input, отдельно на каждую комнату
     let latestRooms = {};
     let lastDayKey = null;
+
+    function roomInfo(name) {
+        return latestRooms[name] || {};
+    }
+
+    function isDirect(name) {
+        return roomInfo(name).kind === "direct";
+    }
+
+    function displayName(name) {
+        const info = roomInfo(name);
+        return info.kind === "direct" && info.peer ? info.peer : name;
+    }
+
+    function roomParticipants(name) {
+        return roomInfo(name).participants || [];
+    }
 
     function roomMembers(name) {
         const info = latestRooms[name];
@@ -361,8 +371,8 @@ function startChat(myNickname) {
             return;
         }
         chatHeader.classList.add("visible");
-        chatHeaderTitle.textContent = currentRoom;
-        fillAvatar(chatHeaderAvatar, currentRoom);
+        chatHeaderTitle.textContent = displayName(currentRoom);
+        fillAvatar(chatHeaderAvatar, displayName(currentRoom));
 
         const names = Array.from(typingTimers.keys());
         if (names.length > 0) {
@@ -370,8 +380,45 @@ function startChat(myNickname) {
             chatHeaderSubtitle.classList.add("active");
             return;
         }
-        chatHeaderSubtitle.textContent = membersText(roomMembers(currentRoom).length);
+        chatHeaderSubtitle.textContent = headerSubtitle(currentRoom);
         chatHeaderSubtitle.classList.remove("active");
+    }
+
+    function headerSubtitle(name) {
+        const online = roomMembers(name);
+        if (isDirect(name)) {
+            return online.includes(displayName(name)) ? "в сети" : "не в сети";
+        }
+        const total = roomParticipants(name).length;
+        return participantsText(total) + ", " + online.length + " в сети";
+    }
+
+    function participantsText(n) {
+        const mod10 = n % 10;
+        const mod100 = n % 100;
+        if (mod10 === 1 && mod100 !== 11) {
+            return n + " участник";
+        }
+        if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+            return n + " участника";
+        }
+        return n + " участников";
+    }
+
+    function leaveCurrentRoom() {
+        if (socket) {
+            socket.onclose = null;
+            socket.onmessage = null;
+            socket.close();
+            socket = null;
+        }
+        currentRoom = null;
+        messages.innerHTML = "";
+        messages.appendChild(emptyState);
+        composer.classList.remove("visible");
+        closeRoomPopup();
+        updateHeader();
+        highlightActiveRoom();
     }
 
     function handleTypingSignal(data) {
@@ -466,16 +513,15 @@ function startChat(myNickname) {
             return msg ? msg.id : 0;
         };
         const names = Object.keys(latestRooms)
-            .filter((name) => name.toLowerCase().includes(query))
-            .sort((a, b) => lastId(b) - lastId(a) || a.localeCompare(b));
+            .filter((name) => displayName(name).toLowerCase().includes(query))
+            .sort((a, b) => lastId(b) - lastId(a) || displayName(a).localeCompare(displayName(b)));
         roomList.innerHTML = "";
 
-        if (names.length === 0) {
+        if (names.length === 0 && !query) {
             const empty = document.createElement("div");
             empty.classList.add("room-empty");
-            empty.textContent = query ? "Ничего не найдено" : "Комнат пока нет";
+            empty.textContent = "Чатов пока нет";
             roomList.appendChild(empty);
-            return;
         }
 
         names.forEach((name) => {
@@ -487,7 +533,7 @@ function startChat(myNickname) {
 
             const avatar = document.createElement("div");
             avatar.classList.add("avatar");
-            fillAvatar(avatar, name);
+            fillAvatar(avatar, displayName(name));
 
             const info = document.createElement("div");
             info.classList.add("room-info");
@@ -495,7 +541,7 @@ function startChat(myNickname) {
             top.classList.add("room-top");
             const title = document.createElement("div");
             title.classList.add("room-name");
-            title.textContent = name;
+            title.textContent = displayName(name);
             top.appendChild(title);
             if (last) {
                 const time = document.createElement("div");
@@ -506,10 +552,12 @@ function startChat(myNickname) {
             const sub = document.createElement("div");
             sub.classList.add("room-sub");
             if (last) {
-                const author = document.createElement("span");
-                author.classList.add("room-sub-author");
-                author.textContent = (last.nickname === myNickname ? "Вы" : last.nickname) + ": ";
-                sub.appendChild(author);
+                if (last.nickname === myNickname || !isDirect(name)) {
+                    const author = document.createElement("span");
+                    author.classList.add("room-sub-author");
+                    author.textContent = (last.nickname === myNickname ? "Вы" : last.nickname) + ": ";
+                    sub.appendChild(author);
+                }
                 sub.appendChild(document.createTextNode(last.text));
             } else {
                 sub.textContent = "Нет сообщений";
@@ -534,9 +582,103 @@ function startChat(myNickname) {
             roomList.appendChild(item);
         });
         highlightActiveRoom();
+        renderPeople(query);
     }
 
-    roomSearch.addEventListener("input", renderRooms);
+    let peopleResults = [];
+    let peopleTimer = null;
+
+    function renderPeople(query) {
+        if (!query) {
+            return;
+        }
+        const peers = new Set(Object.keys(latestRooms).filter(isDirect).map(displayName));
+        const people = peopleResults.filter((user) => !peers.has(user));
+        if (people.length === 0) {
+            if (roomList.children.length === 0) {
+                const empty = document.createElement("div");
+                empty.classList.add("room-empty");
+                empty.textContent = "Ничего не найдено";
+                roomList.appendChild(empty);
+            }
+            return;
+        }
+        const header = document.createElement("div");
+        header.classList.add("list-section");
+        header.textContent = "Люди";
+        roomList.appendChild(header);
+        people.forEach((user) => {
+            const item = document.createElement("div");
+            item.classList.add("room-item");
+            const avatar = document.createElement("div");
+            avatar.classList.add("avatar");
+            fillAvatar(avatar, user);
+            const info = document.createElement("div");
+            info.classList.add("room-info");
+            const title = document.createElement("div");
+            title.classList.add("room-name");
+            title.textContent = user;
+            const sub = document.createElement("div");
+            sub.classList.add("room-sub");
+            sub.textContent = "Написать сообщение";
+            info.appendChild(title);
+            info.appendChild(sub);
+            item.appendChild(avatar);
+            item.appendChild(info);
+            item.addEventListener("click", () => openDirect(user));
+            roomList.appendChild(item);
+        });
+    }
+
+    async function searchUsers(query) {
+        try {
+            const response = await fetch("/users?q=" + encodeURIComponent(query), { credentials: "same-origin" });
+            if (!response.ok) {
+                return [];
+            }
+            return await response.json();
+        } catch (err) {
+            return [];
+        }
+    }
+
+    roomSearch.addEventListener("input", () => {
+        renderRooms();
+        const query = roomSearch.value.trim();
+        clearTimeout(peopleTimer);
+        if (!query) {
+            peopleResults = [];
+            return;
+        }
+        peopleTimer = setTimeout(async () => {
+            const found = await searchUsers(query);
+            if (roomSearch.value.trim() !== query) {
+                return;
+            }
+            peopleResults = found;
+            renderRooms();
+        }, 250);
+    });
+
+    async function openDirect(user) {
+        try {
+            const response = await fetch("/direct", {
+                method: "POST",
+                credentials: "same-origin",
+                body: JSON.stringify({ username: user }),
+            });
+            if (!response.ok) {
+                return;
+            }
+            const data = await response.json();
+            roomSearch.value = "";
+            peopleResults = [];
+            await refreshRooms();
+            connectToRoom(data.name);
+        } catch (err) {
+            return;
+        }
+    }
 
     const roomPopup = document.getElementById("room-popup");
     const roomPopupAvatar = document.getElementById("room-popup-avatar");
@@ -544,25 +686,52 @@ function startChat(myNickname) {
     const roomPopupCreated = document.getElementById("room-popup-created");
     const roomPopupMembersTitle = document.getElementById("room-popup-members-title");
     const roomPopupMembers = document.getElementById("room-popup-members");
+    const roomPopupAdd = document.getElementById("room-popup-add");
+    const roomPopupAddInput = document.getElementById("room-popup-add-input");
+    const roomPopupAddResults = document.getElementById("room-popup-add-results");
+    const roomPopupActions = document.getElementById("room-popup-actions");
+    const roomPopupAddButton = document.getElementById("room-popup-add-button");
+    const roomPopupLeave = document.getElementById("room-popup-leave");
 
     function fillRoomPopup() {
-        const info = latestRooms[currentRoom];
-        fillAvatar(roomPopupAvatar, currentRoom);
-        roomPopupTitle.textContent = currentRoom;
-        roomPopupCreated.textContent = info && info.created_at ? "Создана " + formatCreated(new Date(info.created_at)) : "";
-        const members = roomMembers(currentRoom);
-        roomPopupMembersTitle.textContent = "В сети: " + members.length;
+        const info = roomInfo(currentRoom);
+        const direct = isDirect(currentRoom);
+        fillAvatar(roomPopupAvatar, displayName(currentRoom));
+        roomPopupTitle.textContent = displayName(currentRoom);
+        roomPopupActions.style.display = direct ? "none" : "";
+        if (direct) {
+            roomPopupCreated.textContent = headerSubtitle(currentRoom);
+            roomPopupMembersTitle.textContent = "";
+            roomPopupMembers.innerHTML = "";
+            roomPopupAdd.classList.remove("open");
+            return;
+        }
+        roomPopupCreated.textContent = info.created_at ? "Создана " + formatCreated(new Date(info.created_at)) : "";
+        const online = new Set(roomMembers(currentRoom));
+        const participants = roomParticipants(currentRoom);
+        roomPopupMembersTitle.textContent = participantsText(participants.length);
         roomPopupMembers.innerHTML = "";
-        members.forEach((member) => {
+        participants.forEach((member) => {
             const row = document.createElement("div");
             row.classList.add("popup-member");
             const avatar = document.createElement("div");
             avatar.classList.add("avatar");
             fillAvatar(avatar, member);
+            const text = document.createElement("div");
             const name = document.createElement("div");
             name.textContent = member === myNickname ? member + " (вы)" : member;
+            const status = document.createElement("div");
+            status.classList.add("popup-member-status");
+            if (online.has(member)) {
+                status.classList.add("online");
+                status.textContent = "в сети";
+            } else {
+                status.textContent = "не в сети";
+            }
+            text.appendChild(name);
+            text.appendChild(status);
             row.appendChild(avatar);
-            row.appendChild(name);
+            row.appendChild(text);
             roomPopupMembers.appendChild(row);
         });
     }
@@ -571,6 +740,9 @@ function startChat(myNickname) {
         if (currentRoom === null) {
             return;
         }
+        roomPopupAdd.classList.remove("open");
+        roomPopupAddInput.value = "";
+        roomPopupAddResults.innerHTML = "";
         fillRoomPopup();
         roomPopup.classList.add("open");
     }
@@ -578,6 +750,90 @@ function startChat(myNickname) {
     function closeRoomPopup() {
         roomPopup.classList.remove("open");
     }
+
+    roomPopupAddButton.addEventListener("click", () => {
+        roomPopupAdd.classList.toggle("open");
+        roomPopupAddInput.value = "";
+        roomPopupAddResults.innerHTML = "";
+        roomPopupAddInput.focus();
+    });
+
+    let addTimer = null;
+    roomPopupAddInput.addEventListener("input", () => {
+        clearTimeout(addTimer);
+        const query = roomPopupAddInput.value.trim();
+        if (!query) {
+            roomPopupAddResults.innerHTML = "";
+            return;
+        }
+        addTimer = setTimeout(async () => {
+            const found = await searchUsers(query);
+            if (roomPopupAddInput.value.trim() !== query) {
+                return;
+            }
+            const already = new Set(roomParticipants(currentRoom));
+            roomPopupAddResults.innerHTML = "";
+            const candidates = found.filter((user) => !already.has(user));
+            if (candidates.length === 0) {
+                const empty = document.createElement("div");
+                empty.classList.add("popup-hint");
+                empty.textContent = found.length ? "Все уже в группе" : "Никого не найдено";
+                roomPopupAddResults.appendChild(empty);
+                return;
+            }
+            candidates.forEach((user) => {
+                const row = document.createElement("div");
+                row.classList.add("popup-member", "clickable");
+                const avatar = document.createElement("div");
+                avatar.classList.add("avatar");
+                fillAvatar(avatar, user);
+                const name = document.createElement("div");
+                name.textContent = user;
+                row.appendChild(avatar);
+                row.appendChild(name);
+                row.addEventListener("click", () => addMember(user));
+                roomPopupAddResults.appendChild(row);
+            });
+        }, 250);
+    });
+
+    async function addMember(user) {
+        try {
+            const response = await fetch("/rooms/" + encodeURIComponent(currentRoom) + "/members", {
+                method: "POST",
+                credentials: "same-origin",
+                body: JSON.stringify({ username: user }),
+            });
+            if (!response.ok) {
+                return;
+            }
+        } catch (err) {
+            return;
+        }
+        roomPopupAdd.classList.remove("open");
+        roomPopupAddInput.value = "";
+        roomPopupAddResults.innerHTML = "";
+        await refreshRooms();
+    }
+
+    roomPopupLeave.addEventListener("click", async () => {
+        if (!confirm("Выйти из группы «" + currentRoom + "»?")) {
+            return;
+        }
+        try {
+            const response = await fetch("/rooms/" + encodeURIComponent(currentRoom) + "/leave", {
+                method: "POST",
+                credentials: "same-origin",
+            });
+            if (!response.ok) {
+                return;
+            }
+        } catch (err) {
+            return;
+        }
+        leaveCurrentRoom();
+        refreshRooms();
+    });
 
     chatHeader.addEventListener("click", openRoomPopup);
     document.getElementById("room-popup-close").addEventListener("click", closeRoomPopup);
@@ -603,6 +859,9 @@ function startChat(myNickname) {
                 return;
             }
             latestRooms = await response.json();
+            if (currentRoom !== null && !latestRooms[currentRoom]) {
+                leaveCurrentRoom();
+            }
             renderRooms();
             updateHeader();
             if (roomPopup.classList.contains("open")) {
@@ -613,19 +872,29 @@ function startChat(myNickname) {
         }
     }
 
+    const roomCreateError = document.getElementById("room-create-error");
+
     async function createRoom(name) {
+        roomCreateError.textContent = "";
         try {
             const response = await fetch("/rooms", {
                 method: "POST",
                 credentials: "same-origin",
                 body: JSON.stringify({ name }),
             });
+            if (response.status === 409) {
+                roomCreateError.textContent = "Такое название уже занято";
+                return;
+            }
             if (!response.ok) {
+                roomCreateError.textContent = "Не удалось создать группу";
                 return;
             }
         } catch (err) {
+            roomCreateError.textContent = "Не удалось связаться с сервером";
             return;
         }
+        roomCreateInput.value = "";
         roomCreate.classList.remove("open");
         connectToRoom(name);
         refreshRooms(); // не ждать следующего тика опроса, обновить сайдбар сразу
@@ -638,9 +907,7 @@ function startChat(myNickname) {
             return;
         }
         if (event.key === "Enter" && roomCreateInput.value.trim() !== "") {
-            const name = roomCreateInput.value.trim();
-            roomCreateInput.value = "";
-            createRoom(name);
+            createRoom(roomCreateInput.value.trim());
         }
     });
 
