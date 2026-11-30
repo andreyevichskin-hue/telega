@@ -5,10 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
 var ErrUsernameTaken = errors.New("username taken")
+var ErrRoomExists = errors.New("room already exists")
+
+const (
+	RoomGroup  = "group"
+	RoomDirect = "direct"
+)
 
 const sessionIdle = "-7 days"
 const sessionMaxAge = "-30 days"
@@ -116,46 +123,10 @@ func (s *Store) UpdateMarkers(room string, markers map[int64]int64) error {
 	return tx.Commit()
 }
 
-func (s *Store) RoomExists(name string) (bool, error) {
-	var exists bool
-	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM rooms WHERE name = ?)", name).Scan(&exists)
-	if err != nil {
-		return false, fmt.Errorf("room exists %q: %w", name, err)
-	}
-	return exists, nil
-}
-
 type Room struct {
 	Name      string
+	Kind      string
 	CreatedAt time.Time
-}
-
-func (s *Store) Rooms() ([]Room, error) {
-	rows, err := s.db.Query("SELECT name, created_at FROM rooms")
-	if err != nil {
-		return nil, fmt.Errorf("list rooms: %w", err)
-	}
-	defer rows.Close()
-	var rooms []Room
-	for rows.Next() {
-		var room Room
-		if err := rows.Scan(&room.Name, &room.CreatedAt); err != nil {
-			return nil, fmt.Errorf("list rooms: scan: %w", err)
-		}
-		rooms = append(rooms, room)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list rooms: %w", err)
-	}
-	return rooms, nil
-}
-
-func (s *Store) CreateRoom(name string) error {
-	_, err := s.db.Exec("INSERT OR IGNORE INTO rooms (name) VALUES (?)", name)
-	if err != nil {
-		return fmt.Errorf("create room %q: %w", name, err)
-	}
-	return nil
 }
 
 func (s *Store) Username(userID int64) (string, error) {
@@ -278,9 +249,10 @@ func (s *Store) LastMessages() (map[string]Message, error) {
 func (s *Store) UnreadCounts(userID int64, nickname string) (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT m.room, COUNT(*)
 		FROM messages m
+		JOIN room_members rm ON rm.room = m.room AND rm.user_id = ?
 		LEFT JOIN rooms_reads r ON r.room = m.room AND r.user_id = ?
 		WHERE m.id > COALESCE(r.last_message_id, 0) AND m.nickname != ?
-		GROUP BY m.room`, userID, nickname)
+		GROUP BY m.room`, userID, userID, nickname)
 	if err != nil {
 		return nil, fmt.Errorf("unread counts user %d: %w", userID, err)
 	}
@@ -298,4 +270,158 @@ func (s *Store) UnreadCounts(userID int64, nickname string) (map[string]int, err
 		return nil, fmt.Errorf("unread counts user %d: %w", userID, err)
 	}
 	return counts, nil
+}
+
+func (s *Store) MemberRooms(userID int64) ([]Room, error) {
+	rows, err := s.db.Query(`SELECT r.name, r.kind, r.created_at
+		FROM rooms r
+		JOIN room_members rm ON rm.room = r.name
+		WHERE rm.user_id = ?`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("member rooms user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	var rooms []Room
+	for rows.Next() {
+		var room Room
+		if err := rows.Scan(&room.Name, &room.Kind, &room.CreatedAt); err != nil {
+			return nil, fmt.Errorf("member rooms user %d: scan: %w", userID, err)
+		}
+		rooms = append(rooms, room)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("member rooms user %d: %w", userID, err)
+	}
+	return rooms, nil
+}
+
+func (s *Store) RoomParticipants(userID int64) (map[string][]string, error) {
+	rows, err := s.db.Query(`SELECT rm.room, u.username
+		FROM room_members rm
+		JOIN users u ON u.id = rm.user_id
+		WHERE rm.room IN (SELECT room FROM room_members WHERE user_id = ?)
+		ORDER BY rm.joined_at`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("room participants user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	result := make(map[string][]string)
+	for rows.Next() {
+		var room, username string
+		if err := rows.Scan(&room, &username); err != nil {
+			return nil, fmt.Errorf("room participants user %d: scan: %w", userID, err)
+		}
+		result[room] = append(result[room], username)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("room participants user %d: %w", userID, err)
+	}
+	return result, nil
+}
+
+func (s *Store) IsMember(room string, userID int64) (bool, error) {
+	var member bool
+	err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM room_members WHERE room = ? AND user_id = ?)", room, userID).Scan(&member)
+	if err != nil {
+		return false, fmt.Errorf("is member %q user %d: %w", room, userID, err)
+	}
+	return member, nil
+}
+
+func (s *Store) CreateGroup(name string, creatorID int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("create group %q: %w", name, err)
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec("INSERT INTO rooms (name, kind) VALUES (?, ?) ON CONFLICT (name) DO NOTHING", name, RoomGroup)
+	if err != nil {
+		return fmt.Errorf("create group %q: %w", name, err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return fmt.Errorf("create group %q: %w", name, ErrRoomExists)
+	}
+	if _, err := tx.Exec("INSERT INTO room_members (room, user_id) VALUES (?, ?)", name, creatorID); err != nil {
+		return fmt.Errorf("create group %q: add creator: %w", name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("create group %q: %w", name, err)
+	}
+	return nil
+}
+
+func (s *Store) AddMember(room string, userID int64) error {
+	_, err := s.db.Exec("INSERT OR IGNORE INTO room_members (room, user_id) VALUES (?, ?)", room, userID)
+	if err != nil {
+		return fmt.Errorf("add member %q user %d: %w", room, userID, err)
+	}
+	return nil
+}
+
+func (s *Store) RemoveMember(room string, userID int64) error {
+	_, err := s.db.Exec("DELETE FROM room_members WHERE room = ? AND user_id = ?", room, userID)
+	if err != nil {
+		return fmt.Errorf("remove member %q user %d: %w", room, userID, err)
+	}
+	return nil
+}
+
+func DirectRoomName(a, b int64) string {
+	if a > b {
+		a, b = b, a
+	}
+	return fmt.Sprintf("dm:%d:%d", a, b)
+}
+
+func (s *Store) OpenDirect(userID, peerID int64) (string, error) {
+	name := DirectRoomName(userID, peerID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return "", fmt.Errorf("open direct %q: %w", name, err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO rooms (name, kind) VALUES (?, ?) ON CONFLICT (name) DO NOTHING", name, RoomDirect); err != nil {
+		return "", fmt.Errorf("open direct %q: %w", name, err)
+	}
+	for _, id := range []int64{userID, peerID} {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO room_members (room, user_id) VALUES (?, ?)", name, id); err != nil {
+			return "", fmt.Errorf("open direct %q: add member %d: %w", name, id, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("open direct %q: %w", name, err)
+	}
+	return name, nil
+}
+
+func (s *Store) SearchUsers(prefix string, excludeID int64, limit int) ([]string, error) {
+	escaped := strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(prefix)
+	rows, err := s.db.Query(`SELECT username FROM users
+		WHERE username LIKE ? ESCAPE '\' AND id != ?
+		ORDER BY username LIMIT ?`, escaped+"%", excludeID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search users %q: %w", prefix, err)
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("search users %q: scan: %w", prefix, err)
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search users %q: %w", prefix, err)
+	}
+	return names, nil
+}
+
+func (s *Store) RoomKind(name string) (string, error) {
+	var kind string
+	err := s.db.QueryRow("SELECT kind FROM rooms WHERE name = ?", name).Scan(&kind)
+	if err != nil {
+		return "", fmt.Errorf("room kind %q: %w", name, err)
+	}
+	return kind, nil
 }
