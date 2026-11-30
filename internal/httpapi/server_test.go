@@ -66,3 +66,32 @@ func TestRegisterHandlers(t *testing.T) {
 		t.Fatalf("me: expected username andrew, get %s", recC.Body.String())
 	}
 }
+
+func TestHealth(t *testing.T) {
+	testDB, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatalf("failed to open db: %v", err)
+	}
+	testDB.SetMaxOpenConns(1)
+	if err := goose.SetDialect("sqlite"); err != nil {
+		t.Fatalf("failed to set dialect: %v", err)
+	}
+	if err := goose.Up(testDB, "../../migrations"); err != nil {
+		t.Fatalf("failed to run migrations: %v", err)
+	}
+	store := storage.New(testDB)
+	h := NewServer(store, auth.NewService(store), chat.NewRegistry(store)).Routes()
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("db up: expected %d, get %d", http.StatusOK, rec.Code)
+	}
+
+	testDB.Close()
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("db down: expected %d, get %d", http.StatusServiceUnavailable, rec.Code)
+	}
+}

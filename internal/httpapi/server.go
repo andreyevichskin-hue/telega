@@ -35,6 +35,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /rooms/{name}/leave", s.requireAuth(s.leaveRoomHandler))
 	mux.HandleFunc("POST /direct", s.requireAuth(s.directHandler))
 	mux.HandleFunc("GET /users", s.requireAuth(s.usersHandler))
+	mux.HandleFunc("GET /health", s.healthHandler)
 	mux.HandleFunc("POST /register", s.registerHandler)
 	mux.HandleFunc("POST /login", s.loginHandler)
 	mux.HandleFunc("GET /me", s.requireAuth(s.meHandler))
