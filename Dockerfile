@@ -13,5 +13,7 @@ FROM alpine
 WORKDIR /app
 COPY --from=builder ./base/telega ./base/index.html ./base/style.css ./base/script.js /app/
 COPY --from=builder /base/migrations /app/migrations
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD wget -qO- http://localhost:8082/health || exit 1
 CMD ["/app/telega"]
 #EXPOSE 8082

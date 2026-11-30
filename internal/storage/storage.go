@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -424,4 +425,11 @@ func (s *Store) RoomKind(name string) (string, error) {
 		return "", fmt.Errorf("room kind %q: %w", name, err)
 	}
 	return kind, nil
+}
+
+func (s *Store) Ping(ctx context.Context) error {
+	if err := s.db.PingContext(ctx); err != nil {
+		return fmt.Errorf("ping db: %w", err)
+	}
+	return nil
 }
