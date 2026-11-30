@@ -12,7 +12,7 @@ import (
 // Store is the part of storage the chat needs. Declared here, next to the
 // code that uses it, so tests can pass a fake instead of a real DB.
 type Store interface {
-	SaveMessage(room, nickname, text string, replyTo *int64) (int64, error)
+	SaveMessage(room, nickname, text string, replyTo *int64) (int64, time.Time, error)
 	UpdateMarkers(room string, markers map[int64]int64) error
 }
 
@@ -82,9 +82,14 @@ func (h *Hub) Run() { // слушает каналы Hub через select
 				h.trySend(clnt, signal)
 			}
 		case reply := <-h.list:
+			seen := make(map[string]struct{})
 			var names []string
 			for clnt := range h.clients {
-				names = append(names, clnt.nickname)
+				_, ok := seen[clnt.nickname]
+				if !ok {
+					names = append(names, clnt.nickname)
+					seen[clnt.nickname] = struct{}{}
+				}
 			}
 			reply <- names
 		}

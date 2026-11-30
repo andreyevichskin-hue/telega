@@ -2,12 +2,15 @@
 <html lang="ru">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>telega</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
     <div id="auth-screen">
         <div id="auth-box">
+            <div id="auth-logo">t</div>
+            <div id="auth-title">telega</div>
             <div id="auth-tabs">
                 <div class="auth-tab active" data-mode="login">Вход</div>
                 <div class="auth-tab" data-mode="register">Регистрация</div>
@@ -21,24 +24,58 @@
 
     <div id="chat-screen">
         <div id="sidebar">
-            <div id="room-list"></div>
-            <div id="room-create">
-                <input id="room-create-input" type="text" placeholder="Новая комната...">
+            <div id="sidebar-header">
+                <button id="menu-button" class="icon-button" aria-label="Меню">☰</button>
+                <input id="room-search" type="text" placeholder="Поиск">
+                <div id="menu">
+                    <div id="menu-user"></div>
+                    <div class="menu-item" id="menu-create">Новая комната</div>
+                    <div class="menu-item" id="logout">Выйти</div>
+                    <div class="menu-item danger" id="logout-all">Выйти везде</div>
+                </div>
             </div>
-            <button id="logout">Выйти</button>
-            <button id="logout-all">Выйти везде</button>
+            <div id="room-create">
+                <input id="room-create-input" type="text" placeholder="Название комнаты">
+            </div>
+            <div id="room-list"></div>
         </div>
         <div id="sidebar-resizer"></div>
         <div id="chat-area">
-            <div id="messages"></div>
-            <div id="reply-preview">
-                <span id="reply-preview-text"></span>
-                <span id="reply-preview-cancel">✕</span>
+            <div id="chat-header">
+                <div id="chat-header-avatar" class="avatar"></div>
+                <div id="chat-header-info">
+                    <div id="chat-header-title"></div>
+                    <div id="chat-header-subtitle"></div>
+                </div>
             </div>
-            <div id="input-wrapper">
-                <div id="typing-indicator"></div>
-                <input id="input" type="text" placeholder="Написать сообщение...">
+            <div id="messages">
+                <div id="empty-state">Выберите комнату слева или создайте новую</div>
             </div>
+            <div id="composer">
+                <div id="reply-preview">
+                    <div id="reply-preview-icon">↩</div>
+                    <div id="reply-preview-body">
+                        <div id="reply-preview-name"></div>
+                        <div id="reply-preview-text"></div>
+                    </div>
+                    <button id="reply-preview-cancel" class="icon-button" aria-label="Отменить ответ">✕</button>
+                </div>
+                <div id="composer-row">
+                    <input id="input" type="text" placeholder="Написать сообщение...">
+                    <button id="send-button" aria-label="Отправить">➤</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div id="room-popup">
+        <div id="room-popup-card">
+            <button id="room-popup-close" class="icon-button" aria-label="Закрыть">✕</button>
+            <div id="room-popup-avatar" class="avatar"></div>
+            <div id="room-popup-title"></div>
+            <div id="room-popup-created"></div>
+            <div id="room-popup-members-title"></div>
+            <div id="room-popup-members"></div>
         </div>
     </div>
 

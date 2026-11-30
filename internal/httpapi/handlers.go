@@ -5,12 +5,20 @@ import (
 	"errors"
 	"log"
 	"net/http"
-
-	"github.com/gorilla/websocket"
+	"time"
 
 	"telega/internal/auth"
 	"telega/internal/storage"
+
+	"github.com/gorilla/websocket"
 )
+
+const historyLimit = 50
+
+type readMarker struct {
+	Type       string `json:"type"`
+	LastReadID int64  `json:"last_read_id"`
+}
 
 func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) { // 1 запуск на 1 клиента
 	userID, ok := userIDFrom(r.Context())
@@ -49,14 +57,19 @@ func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) { // 1 зап
 	}
 	log.Println("client connected")
 	hub := s.rooms.GetOrStartHub(roomName)
-	var history []storage.Message
-	if found {
-		history, err = s.store.MessagesSince(roomName, lastID)
-	} else {
-		history, err = s.store.History(roomName, 10)
+	if err := conn.WriteJSON(readMarker{Type: "read_marker", LastReadID: lastID}); err != nil {
+		log.Printf("ws: send read marker: %v", err)
 	}
+	var history []storage.Message
+	history, err = s.store.History(roomName, historyLimit)
 	if err != nil {
 		log.Printf("error %v", err)
+	}
+	if found && len(history) > 0 && lastID < history[0].ID {
+		history, err = s.store.MessagesSince(roomName, lastID)
+		if err != nil {
+			log.Printf("error %v", err)
+		}
 	}
 	for _, msg := range history {
 		msg, err := json.Marshal(msg)
@@ -79,22 +92,62 @@ func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) { // 1 зап
 	hub.Join(conn, nickname, userID)
 }
 
+type roomInfo struct {
+	Members     []string         `json:"members"`
+	LastMessage *storage.Message `json:"last_message"`
+	CreatedAt   time.Time        `json:"created_at"`
+	Unread      int              `json:"unread"`
+}
+
 func (s *Server) roomsHandler(w http.ResponseWriter, r *http.Request) {
-	names, err := s.store.RoomNames()
+	rooms, err := s.store.Rooms()
 	if err != nil {
 		log.Printf("error %v", err)
 		http.Error(w, "unexpected error", 500)
 		return
 	}
+	last, err := s.store.LastMessages()
+	if err != nil {
+		log.Printf("error %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	userID, ok := userIDFrom(r.Context())
+	if !ok {
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	nickname, err := s.store.Username(userID)
+	if err != nil {
+		log.Printf("rooms: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
+	unread, err := s.store.UnreadCounts(userID, nickname)
+	if err != nil {
+		log.Printf("rooms: %v", err)
+		http.Error(w, "unexpected error", 500)
+		return
+	}
 
-	result := make(map[string][]string)
-	for _, name := range names {
+	result := make(map[string]roomInfo)
+	for _, room := range rooms {
+		var rI roomInfo
+		m, ok := last[room.Name]
+		if ok {
+			rI.LastMessage = &m
+		}
+		rI.CreatedAt = room.CreatedAt
+		rI.Unread = unread[room.Name]
+		name := room.Name
 		hub, ok := s.rooms.GetRoom(name)
 		if !ok {
-			result[name] = []string{}
+			rI.Members = []string{}
+			result[name] = rI
 			continue
 		}
-		result[name] = hub.Members()
+		rI.Members = hub.Members()
+		result[name] = rI
 	}
 
 	response, err := json.Marshal(result)

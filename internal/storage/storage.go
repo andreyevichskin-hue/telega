@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 var ErrUsernameTaken = errors.New("username taken")
@@ -14,10 +15,11 @@ const sessionMaxAge = "-30 days"
 const touchEvery = "-1 hour"
 
 type Message struct {
-	ID       int64  `json:"id"`
-	Nickname string `json:"nickname"`
-	Text     string `json:"text"`
-	ReplyTo  *int64 `json:"reply_to,omitempty"`
+	ID        int64     `json:"id"`
+	Nickname  string    `json:"nickname"`
+	Text      string    `json:"text"`
+	ReplyTo   *int64    `json:"reply_to,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Store struct {
@@ -28,20 +30,18 @@ func New(db *sql.DB) *Store {
 	return &Store{db: db}
 }
 
-func (s *Store) SaveMessage(room, nickname, text string, replyTo *int64) (int64, error) {
-	result, err := s.db.Exec("INSERT INTO messages (room, nickname, mes, reply_to_id) VALUES (?, ?, ?, ?)", room, nickname, text, replyTo)
+func (s *Store) SaveMessage(room, nickname, text string, replyTo *int64) (int64, time.Time, error) {
+	var id int64
+	var createdTime time.Time
+	err := s.db.QueryRow("INSERT INTO messages (room, nickname, mes, reply_to_id) VALUES (?, ?, ?, ?) RETURNING id, created_at", room, nickname, text, replyTo).Scan(&id, &createdTime)
 	if err != nil {
-		return 0, fmt.Errorf("save message room %q: %w", room, err)
+		return 0, time.Time{}, fmt.Errorf("save message room %q: %w", room, err)
 	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return 0, fmt.Errorf("save message room %q: %w", room, err)
-	}
-	return id, nil
+	return id, createdTime, nil
 }
 
 func (s *Store) MessagesSince(room string, afterID int64) ([]Message, error) {
-	rows, err := s.db.Query("SELECT id, nickname, mes, reply_to_id FROM messages WHERE room = ? AND id > ? ORDER BY id ASC", room, afterID)
+	rows, err := s.db.Query("SELECT id, nickname, mes, reply_to_id, created_at FROM messages WHERE room = ? AND id > ? ORDER BY id ASC", room, afterID)
 	if err != nil {
 		return nil, fmt.Errorf("get messages since %d room %q: %w", afterID, room, err)
 	}
@@ -54,7 +54,7 @@ func (s *Store) MessagesSince(room string, afterID int64) ([]Message, error) {
 }
 
 func (s *Store) History(room string, limit int) ([]Message, error) {
-	rows, err := s.db.Query("SELECT id, nickname, mes, reply_to_id FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?", room, limit)
+	rows, err := s.db.Query("SELECT id, nickname, mes, reply_to_id, created_at FROM messages WHERE room = ? ORDER BY id DESC LIMIT ?", room, limit)
 	if err != nil {
 		return nil, fmt.Errorf("get history room %q: %w", room, err)
 	}
@@ -71,7 +71,7 @@ func scanMessages(rows *sql.Rows) ([]Message, error) {
 	var msgs []Message
 	for rows.Next() {
 		var m Message
-		if err := rows.Scan(&m.ID, &m.Nickname, &m.Text, &m.ReplyTo); err != nil {
+		if err := rows.Scan(&m.ID, &m.Nickname, &m.Text, &m.ReplyTo, &m.CreatedAt); err != nil {
 			return msgs, fmt.Errorf("scan: %w", err)
 		}
 		msgs = append(msgs, m)
@@ -125,24 +125,29 @@ func (s *Store) RoomExists(name string) (bool, error) {
 	return exists, nil
 }
 
-func (s *Store) RoomNames() ([]string, error) {
-	rows, err := s.db.Query("SELECT name FROM rooms")
+type Room struct {
+	Name      string
+	CreatedAt time.Time
+}
+
+func (s *Store) Rooms() ([]Room, error) {
+	rows, err := s.db.Query("SELECT name, created_at FROM rooms")
 	if err != nil {
 		return nil, fmt.Errorf("list rooms: %w", err)
 	}
 	defer rows.Close()
-	var names []string
+	var rooms []Room
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var room Room
+		if err := rows.Scan(&room.Name, &room.CreatedAt); err != nil {
 			return nil, fmt.Errorf("list rooms: scan: %w", err)
 		}
-		names = append(names, name)
+		rooms = append(rooms, room)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list rooms: %w", err)
 	}
-	return names, nil
+	return rooms, nil
 }
 
 func (s *Store) CreateRoom(name string) error {
@@ -246,4 +251,51 @@ func (s *Store) DeleteUserSessions(userID int64) (int64, error) {
 	}
 	rowsNum, _ := result.RowsAffected()
 	return rowsNum, nil
+}
+
+func (s *Store) LastMessages() (map[string]Message, error) {
+	result := make(map[string]Message)
+	rows, err := s.db.Query("SELECT room, id, nickname, mes, created_at FROM messages WHERE id IN (SELECT MAX(id) FROM messages GROUP BY room)")
+	if err != nil {
+		return nil, fmt.Errorf("get room and message from db: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var room string
+		var m Message
+		err := rows.Scan(&room, &m.ID, &m.Nickname, &m.Text, &m.CreatedAt)
+		if err != nil {
+			return nil, fmt.Errorf("get room and message from rows: %w", err)
+		}
+		result[room] = m
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("get room and message from rows: %w", err)
+	}
+	return result, nil
+}
+
+func (s *Store) UnreadCounts(userID int64, nickname string) (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT m.room, COUNT(*)
+		FROM messages m
+		LEFT JOIN rooms_reads r ON r.room = m.room AND r.user_id = ?
+		WHERE m.id > COALESCE(r.last_message_id, 0) AND m.nickname != ?
+		GROUP BY m.room`, userID, nickname)
+	if err != nil {
+		return nil, fmt.Errorf("unread counts user %d: %w", userID, err)
+	}
+	defer rows.Close()
+	counts := make(map[string]int)
+	for rows.Next() {
+		var room string
+		var n int
+		if err := rows.Scan(&room, &n); err != nil {
+			return nil, fmt.Errorf("unread counts user %d: scan: %w", userID, err)
+		}
+		counts[room] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("unread counts user %d: %w", userID, err)
+	}
+	return counts, nil
 }

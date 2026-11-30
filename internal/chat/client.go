@@ -72,12 +72,12 @@ func (clnt *Client) readPump() { // читает из client, передает �
 			}
 			continue
 		}
-		id, err := clnt.hub.store.SaveMessage(clnt.hub.name, clnt.nickname, incoming.Text, incoming.ReplyTo)
+		id, createdAt, err := clnt.hub.store.SaveMessage(clnt.hub.name, clnt.nickname, incoming.Text, incoming.ReplyTo)
 		if err != nil {
 			log.Printf("error %v", err)
 			continue
 		}
-		data, err := json.Marshal(storage.Message{ID: id, Nickname: clnt.nickname, Text: incoming.Text, ReplyTo: incoming.ReplyTo})
+		data, err := json.Marshal(storage.Message{ID: id, Nickname: clnt.nickname, Text: incoming.Text, ReplyTo: incoming.ReplyTo, CreatedAt: createdAt})
 		if err != nil {
 			log.Printf("error %v", err)
 			break
