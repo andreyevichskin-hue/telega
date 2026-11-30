@@ -15,15 +15,21 @@ import (
 	"telega/internal/storage"
 )
 
+type Config struct {
+	CookieSecure bool
+	Demo         bool
+}
+
 type Server struct {
 	store    *storage.Store
 	auth     *auth.Service
 	rooms    *chat.Registry
 	upgrader websocket.Upgrader
+	cfg      Config
 }
 
-func NewServer(store *storage.Store, authService *auth.Service, rooms *chat.Registry) *Server {
-	return &Server{store: store, auth: authService, rooms: rooms}
+func NewServer(store *storage.Store, authService *auth.Service, rooms *chat.Registry, cfg Config) *Server {
+	return &Server{store: store, auth: authService, rooms: rooms, cfg: cfg}
 }
 
 func (s *Server) Routes() http.Handler {
@@ -36,6 +42,7 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("POST /direct", s.requireAuth(s.directHandler))
 	mux.HandleFunc("GET /users", s.requireAuth(s.usersHandler))
 	mux.HandleFunc("GET /health", s.healthHandler)
+	mux.HandleFunc("GET /config", s.configHandler)
 	mux.HandleFunc("POST /register", s.registerHandler)
 	mux.HandleFunc("POST /login", s.loginHandler)
 	mux.HandleFunc("GET /me", s.requireAuth(s.meHandler))
@@ -88,7 +95,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		userID, err := s.auth.Authenticate(cookie.Value)
 		if errors.Is(err, auth.ErrInvalidCredentials) {
-			clearSessionCookie(w)
+			s.clearSessionCookie(w)
 			http.Error(w, "Cookie not found", http.StatusUnauthorized)
 			return
 		}
@@ -113,24 +120,24 @@ func decodeUser(r *http.Request) (user, error) {
 	return u, err
 }
 
-func setSessionCookie(w http.ResponseWriter, token string) {
-	cookie := http.Cookie{
+func (s *Server) setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
 		Name:     "session",
 		Value:    token,
 		Path:     "/",
 		MaxAge:   30 * 24 * 60 * 60,
 		HttpOnly: true,
-		// Secure: true,
-	}
-	http.SetCookie(w, &cookie)
+		Secure:   s.cfg.CookieSecure,
+	})
 }
 
-func clearSessionCookie(w http.ResponseWriter) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session",
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   s.cfg.CookieSecure,
 		MaxAge:   -1,
 	})
 }

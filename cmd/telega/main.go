@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -16,14 +17,20 @@ import (
 
 	"telega/internal/auth"
 	"telega/internal/chat"
+	"telega/internal/demo"
 	"telega/internal/httpapi"
 	"telega/internal/storage"
 )
 
 func main() {
-	err := os.MkdirAll("data", 0o755)
+	port := getenv("PORT", "8082")
+	dbPath := getenv("DB_PATH", "data/telega.db")
+	demoMode := os.Getenv("DEMO") == "1"
+	cookieSecure := os.Getenv("COOKIE_SECURE") == "1"
+
+	err := os.MkdirAll(filepath.Dir(dbPath), 0o755)
 	must(err)
-	db, err := sql.Open("sqlite", "file:data/telega.db?_foreign_keys=on&_pragma=busy_timeout(5000)")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_foreign_keys=on&_pragma=busy_timeout(5000)")
 	must(err)
 	err = db.Ping()
 	must(err)
@@ -34,11 +41,18 @@ func main() {
 
 	store := storage.New(db)
 	authService := auth.NewService(store)
+	if demoMode {
+		err = demo.Seed(store, authService)
+		must(err)
+	}
 	rooms := chat.NewRegistry(store)
-	server := httpapi.NewServer(store, authService, rooms)
+	server := httpapi.NewServer(store, authService, rooms, httpapi.Config{
+		CookieSecure: cookieSecure,
+		Demo:         demoMode,
+	})
 
 	srv := &http.Server{
-		Addr:              ":8082",
+		Addr:              ":" + port,
 		Handler:           server.Routes(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
@@ -93,4 +107,11 @@ func must(err error) {
 	if err != nil {
 		log.Fatalf("fatal: %v", err)
 	}
+}
+
+func getenv(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }

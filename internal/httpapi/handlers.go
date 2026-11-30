@@ -388,7 +388,7 @@ func (s *Server) registerHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("error %v", err)
 		return
 	}
-	setSessionCookie(w, token)
+	s.setSessionCookie(w, token)
 
 	w.Write([]byte("successful registration"))
 }
@@ -410,7 +410,7 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		log.Printf("error %v", err)
 		return
 	}
-	setSessionCookie(w, token)
+	s.setSessionCookie(w, token)
 
 	w.Write([]byte("logged in"))
 }
@@ -444,7 +444,7 @@ func (s *Server) logoutHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected error", 500)
 		return
 	}
-	clearSessionCookie(w)
+	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -460,7 +460,7 @@ func (s *Server) logoutAllHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unexpected error", 500)
 		return
 	}
-	clearSessionCookie(w)
+	s.clearSessionCookie(w)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -475,4 +475,8 @@ func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) configHandler(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"demo": s.cfg.Demo})
 }
