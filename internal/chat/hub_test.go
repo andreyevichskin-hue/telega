@@ -23,8 +23,8 @@ func TestGetRoom(t *testing.T) {
 
 type fakeStore struct{}
 
-func (fS *fakeStore) SaveMessage(room, nicknames, text string, replyTo *int64) (int64, error) {
-	return 0, nil
+func (fS *fakeStore) SaveMessage(room, nicknames, text string, replyTo *int64) (int64, time.Time, error) {
+	return 0, time.Time{}, nil
 }
 func (fS *fakeStore) UpdateMarkers(room string, markers map[int64]int64) error { return nil }
 

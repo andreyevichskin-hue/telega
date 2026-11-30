@@ -81,7 +81,7 @@ func TestHistory(t *testing.T) {
 	}
 	store := New(testDB)
 	for i := range 4 {
-		_, err := store.SaveMessage("room", "Andrew", strconv.Itoa(i+1), nil)
+		_, _, err := store.SaveMessage("room", "Andrew", strconv.Itoa(i+1), nil)
 		if err != nil {
 			t.Fatalf("failed to save message: %v", err)
 		}
